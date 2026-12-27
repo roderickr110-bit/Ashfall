@@ -23,6 +23,7 @@ static V view(V w){
 static float sx(V v){ return 200+v.x/v.z*FOC; }
 static float sy(V v){ return 90+30*scope+pitch*FOC-v.y/v.z*FOC; }
 
+static float lw=1;
 static void line(V a,V b,u32 col){
   a=view(a); b=view(b);
   if(a.z<NEARZ && b.z<NEARZ) return;
@@ -31,7 +32,7 @@ static void line(V a,V b,u32 col){
     V m={a.x+(b.x-a.x)*t, a.y+(b.y-a.y)*t, NEARZ};
     if(a.z<NEARZ) a=m; else b=m;
   }
-  C2D_DrawLine(sx(a),sy(a),col,sx(b),sy(b),col,1,0);
+  C2D_DrawLine(sx(a),sy(a),col,sx(b),sy(b),col,lw,0);
 }
 typedef struct { float x[3],y[3],z; u32 col; } Tri;
 static Tri tri[1400]; static int ntri, atk;
@@ -47,15 +48,24 @@ static V world(V l){
   float s=sinf(face), c=cosf(face);
   return view(mk(p.x+l.x*c+l.z*s, p.y+l.y, p.z-l.x*s+l.z*c));
 }
+static V cross(V a,V b){ return mk(a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x); }
+static V mid; static int solid;
 static void add(V a,V b,V c,u32 col,float bias){
   V v[3]={world(a),world(b),world(c)};
   if(ntri>=1400 || v[0].z<NEARZ || v[1].z<NEARZ || v[2].z<NEARZ) return;
+  if(solid){
+    V m=world(mid);
+    V e=mk(v[1].x-v[0].x,v[1].y-v[0].y,v[1].z-v[0].z), f=mk(v[2].x-v[0].x,v[2].y-v[0].y,v[2].z-v[0].z);
+    V n=cross(e,f);
+    float out=n.x*(v[0].x-m.x)+n.y*(v[0].y-m.y)+n.z*(v[0].z-m.z);
+    float see=n.x*v[0].x+n.y*v[0].y+n.z*v[0].z;
+    if(out*see>0) return;
+  }
   Tri *t=&tri[ntri++];
   for(int i=0;i<3;i++){ t->x[i]=sx(v[i]); t->y[i]=sy(v[i]); }
   t->z=(v[0].z+v[1].z+v[2].z)/3+bias; t->col=col;
 }
 static V norm(V a){ float l=sqrtf(a.x*a.x+a.y*a.y+a.z*a.z); if(l<0.001f) return mk(1,0,0); return mk(a.x/l,a.y/l,a.z/l); }
-static V cross(V a,V b){ return mk(a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x); }
 static u32 tint(int r,int g,int b,float m){
   return RGB((int)fminf(r*m,255),(int)fminf(g*m,255),(int)fminf(b*m,255));
 }
@@ -67,6 +77,7 @@ static void limb(V a,V b,float wa,float wb,int r,int g,int bl){
     V o=e?b:a; float w=(e?wb:wa)*0.55f, c=cosf(i*1.0472f)*w, n=sinf(i*1.0472f)*w;
     q[e][i]=mk(o.x+u.x*c+v.x*n, o.y+u.y*c+v.y*n, o.z+u.z*c+v.z*n);
   }
+  mid=mk((a.x+b.x)/2,(a.y+b.y)/2,(a.z+b.z)/2); solid=1;
   static const float sh[6]={1.15f,1.0f,0.8f,0.65f,0.8f,1.0f};
   for(int i=0;i<6;i++){
     int j=(i+1)%6; u32 col=tint(r,g,bl,sh[i]);
@@ -76,14 +87,17 @@ static void limb(V a,V b,float wa,float wb,int r,int g,int bl){
     add(q[0][0],q[0][i],q[0][i+1],tint(r,g,bl,0.6f),0);
     add(q[1][0],q[1][i],q[1][i+1],tint(r,g,bl,1.2f),0);
   }
+  solid=0;
 }
 /* round joint or armor pad */
 static void orb(V o,float w,int r,int g,int b){
   V e[4]={mk(o.x+w,o.y,o.z),mk(o.x,o.y,o.z+w),mk(o.x-w,o.y,o.z),mk(o.x,o.y,o.z-w)};
+  mid=o; solid=1;
   for(int i=0;i<4;i++){
     add(e[i],e[(i+1)%4],mk(o.x,o.y+w,o.z),tint(r,g,b,1.25f-i*0.15f),-0.02f);
     add(e[i],e[(i+1)%4],mk(o.x,o.y-w,o.z),tint(r,g,b,0.8f-i*0.08f),-0.02f);
   }
+  solid=0;
 }
 static int nearer(const void *a,const void *b){
   float d=((const Tri*)b)->z-((const Tri*)a)->z;
@@ -105,6 +119,7 @@ static void hunter(void){
   float wind=ease(t/0.25f), hitt=ease((t-0.25f)/0.35f), back=ease((t-0.7f)/0.3f);
   float cut=atk?-0.25f*wind+1.25f*hitt:0;
   float wantTw=atk?(hitno==1?-1:1)*(0.7f*wind-1.4f*hitt)*(1-back):sinf(anim)*0.22f*speed;
+  if(gun && !atk) wantTw=0;
   twist+=(wantTw-twist)*(atk?0.6f:0.2f);
   if(atk) lean+=0.18f*hitt*(1-back);
   poseR+=((atk?0:speed)-poseR)*0.15f;
@@ -168,14 +183,14 @@ static void hunter(void){
   V el=mk(-0.58f+0.14f*poseR,chestY-0.2f-0.12f*poseR,lean+0.05f+pump*0.4f);
   V gh=mk(-0.7f+0.24f*poseR,chestY+0.12f-0.5f*poseR+sinf(idle)*0.02f,lean+0.18f+pump*0.9f);
   if(gun){
-    float kick=fire>7?0.1f:0;
-    el=mk(-0.34f,chestY-0.08f,lean+0.34f);
-    gh=mk(-0.22f,chestY-0.1f+kick,lean+0.66f-kick);
+    float kick=fire>24?0.1f:0;
+    el=mk(-0.58f,chestY-0.03f,lean+0.2f);
+    gh=mk(-0.75f,chestY+kick,lean+0.62f-kick);
   }
   limb(ls,el,0.15f,0.11f,160,160,155); limb(el,gh,0.12f,0.1f,70,72,80);
   V muz=gun?mk(gh.x,gh.y+0.05f,gh.z+0.42f):mk(gh.x-0.1f,gh.y+0.18f,gh.z+0.38f);
   limb(gh,muz,0.13f,0.09f,30,32,40);
-  if(fire>7) orb(muz,0.12f,150,220,255);
+  if(fire>24) orb(muz,0.12f,150,220,255);
   orb(el,0.065f,55,60,70); orb(gh,0.07f,55,60,70);
   orb(mk(muz.x,muz.y+0.01f,muz.z+0.02f),0.035f,60,170,255);
   /* ragged cape */
@@ -248,11 +263,14 @@ static void update(u32 down,u32 held){
   if(aim) face=yaw;
   if(gun) gun--; if(fire) fire--;
   if((held&KEY_R) && !fire){
-    fire=10; gun=24;
+    fire=28; gun=40;
     float a=aim?yaw:face, dx=sinf(a), dz=cosf(a);
     for(int i=0;i<10;i++) if(!shot[i].life){
-      V o={p.x+dx*0.9f, p.y+(aim?1.5f:1.45f), p.z+dz*0.9f};
-      V v={dx*0.9f, aim?pitch*0.9f:0, dz*0.9f};
+      /* (dz,-dx) is the character's right; the pistol is in the left hand */
+      V o={p.x+dx*1.04f-dz*0.75f, p.y+1.6f, p.z+dz*1.04f+dx*0.75f};
+      V to={p.x+dx*14, p.y+(aim?1.65f+pitch*14:1.4f), p.z+dz*14};
+      float ex=to.x-o.x, ey=to.y-o.y, ez=to.z-o.z, k=0.6f/sqrtf(ex*ex+ey*ey+ez*ez);
+      V v={ex*k, ey*k, ez*k};
       shot[i].p=o; shot[i].v=v; shot[i].life=30; break;
     }
   }
@@ -277,8 +295,9 @@ static void draw(void){
 
   if(scope<0.5f) hunter();
   for(int i=0;i<10;i++) if(shot[i].life){
-    V a=shot[i].p, b={a.x-shot[i].v.x*0.8f, a.y-shot[i].v.y*0.8f, a.z-shot[i].v.z*0.8f};
-    line(a,b,RGB(130,215,255));
+    float len=fminf(29-shot[i].life,3);
+    V a=shot[i].p, b={a.x-shot[i].v.x*len, a.y-shot[i].v.y*len, a.z-shot[i].v.z*len};
+    lw=5; line(a,b,RGB(40,140,255)); lw=2; line(a,b,RGB(230,250,255)); lw=1;
   }
   if(scope>0.5f){
     u32 k=RGB(0,0,0), c=RGB(90,220,255);
