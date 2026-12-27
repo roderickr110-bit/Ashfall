@@ -35,7 +35,7 @@ static void line(V a,V b,u32 col){
   C2D_DrawLine(sx(a),sy(a),col,sx(b),sy(b),col,lw,0);
 }
 typedef struct { float x[3],y[3],z; u32 col; } Tri;
-static Tri tri[1400]; static int ntri, atk;
+static Tri tri[5000]; static int ntri, atk, modeled;
 static float anim, idle, run, squash;
 static int hitno, comboWin, wasAir;
 static float twist, spin, poseR, flip;
@@ -51,8 +51,9 @@ static V world(V l){
 static V cross(V a,V b){ return mk(a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x); }
 static V mid; static int solid;
 static void add(V a,V b,V c,u32 col,float bias){
+  modeled++;
   V v[3]={world(a),world(b),world(c)};
-  if(ntri>=1400 || v[0].z<NEARZ || v[1].z<NEARZ || v[2].z<NEARZ) return;
+  if(ntri>=5000 || v[0].z<NEARZ || v[1].z<NEARZ || v[2].z<NEARZ) return;
   if(solid){
     V m=world(mid);
     V e=mk(v[1].x-v[0].x,v[1].y-v[0].y,v[1].z-v[0].z), f=mk(v[2].x-v[0].x,v[2].y-v[0].y,v[2].z-v[0].z);
@@ -72,18 +73,18 @@ static u32 tint(int r,int g,int b,float m){
 /* tapered six-sided piece between two joints */
 static void limb(V a,V b,float wa,float wb,int r,int g,int bl){
   V d=mk(b.x-a.x,b.y-a.y,b.z-a.z), u=norm(cross(d,mk(0,0,1))), v=norm(cross(d,u));
-  V q[2][6];
+  V q[2][10];
   for(int e=0;e<2;e++) for(int i=0;i<6;i++){
-    V o=e?b:a; float w=(e?wb:wa)*0.55f, c=cosf(i*1.0472f)*w, n=sinf(i*1.0472f)*w;
+    V o=e?b:a; float w=(e?wb:wa)*0.55f, c=cosf(i*0.62832f)*w, n=sinf(i*0.62832f)*w;
     q[e][i]=mk(o.x+u.x*c+v.x*n, o.y+u.y*c+v.y*n, o.z+u.z*c+v.z*n);
   }
   mid=mk((a.x+b.x)/2,(a.y+b.y)/2,(a.z+b.z)/2); solid=1;
-  static const float sh[6]={1.15f,1.0f,0.8f,0.65f,0.8f,1.0f};
-  for(int i=0;i<6;i++){
-    int j=(i+1)%6; u32 col=tint(r,g,bl,sh[i]);
+  static const float sh[10]={1.18f,1.1f,0.97f,0.82f,0.68f,0.62f,0.7f,0.84f,0.98f,1.1f};
+  for(int i=0;i<10;i++){
+    int j=(i+1)%10; u32 col=tint(r,g,bl,sh[i]);
     add(q[0][i],q[0][j],q[1][j],col,0); add(q[0][i],q[1][j],q[1][i],col,0);
   }
-  for(int i=1;i<5;i++){
+  for(int i=1;i<9;i++){
     add(q[0][0],q[0][i],q[0][i+1],tint(r,g,bl,0.6f),0);
     add(q[1][0],q[1][i],q[1][i+1],tint(r,g,bl,1.2f),0);
   }
@@ -91,11 +92,17 @@ static void limb(V a,V b,float wa,float wb,int r,int g,int bl){
 }
 /* round joint or armor pad */
 static void orb(V o,float w,int r,int g,int b){
-  V e[4]={mk(o.x+w,o.y,o.z),mk(o.x,o.y,o.z+w),mk(o.x-w,o.y,o.z),mk(o.x,o.y,o.z-w)};
+  V e[2][8];
+  for(int j=0;j<2;j++) for(int i=0;i<8;i++){
+    float an=i*0.7854f, y=(j?0.45f:-0.45f)*w;
+    e[j][i]=mk(o.x+cosf(an)*w*0.9f, o.y+y, o.z+sinf(an)*w*0.9f);
+  }
   mid=o; solid=1;
-  for(int i=0;i<4;i++){
-    add(e[i],e[(i+1)%4],mk(o.x,o.y+w,o.z),tint(r,g,b,1.25f-i*0.15f),-0.02f);
-    add(e[i],e[(i+1)%4],mk(o.x,o.y-w,o.z),tint(r,g,b,0.8f-i*0.08f),-0.02f);
+  for(int i=0;i<8;i++){
+    int k=(i+1)%8; float m=1.0f+0.2f*cosf(i*0.7854f+2.0f);
+    add(e[0][i],e[0][k],e[1][k],tint(r,g,b,m),-0.02f); add(e[0][i],e[1][k],e[1][i],tint(r,g,b,m),-0.02f);
+    add(e[1][i],e[1][k],mk(o.x,o.y+w,o.z),tint(r,g,b,m*1.2f),-0.02f);
+    add(e[0][i],e[0][k],mk(o.x,o.y-w,o.z),tint(r,g,b,m*0.7f),-0.02f);
   }
   solid=0;
 }
@@ -104,7 +111,7 @@ static int nearer(const void *a,const void *b){
   return (d>0)-(d<0);
 }
 static void hunter(void){
-  ntri=0;
+  ntri=0; modeled=0;
   float target=fminf(sqrtf(vel.x*vel.x+vel.z*vel.z)/0.14f,1);
   run+=(target-run)*0.12f; float speed=run;
   int air=p.y>0.01f;
@@ -138,6 +145,10 @@ static void hunter(void){
     V calf=mk((knee.x+foot.x)/2,(knee.y+foot.y)/2,(knee.z+foot.z)/2);
     limb(knee,calf,0.12f,0.2f,70,72,80); limb(calf,foot,0.2f,0.09f,155,155,150);
     orb(foot,0.065f,55,60,70);
+    limb(mk(hip.x+k*0.08f,hip.y-0.06f,hip.z+0.03f),mk(mid.x+k*0.07f,mid.y-0.05f,mid.z+0.03f),0.1f,0.07f,190,190,184);
+    limb(mk(knee.x,knee.y-0.07f,knee.z+0.07f),mk(foot.x,foot.y+0.1f,foot.z+0.08f),0.09f,0.05f,185,185,178);
+    orb(mk(hip.x+k*0.05f,hip.y,hip.z),0.075f,55,60,70);
+    for(int j=-1;j<=1;j++) limb(mk(foot.x+j*0.05f,foot.y-0.04f,foot.z+0.2f),mk(foot.x+j*0.07f,foot.y-0.055f,foot.z+0.31f),0.05f,0.02f,120,122,126);
     limb(foot,mk(foot.x,foot.y-0.04f,foot.z+0.22f),0.15f,0.08f,50,52,58);
   }
   limb(mk(0,hipY-0.05f,0),chest,0.26f,0.46f,55,55,62);
@@ -149,6 +160,22 @@ static void hunter(void){
   }
   limb(mk(-0.2f,chestY+0.02f,lean+0.2f),mk(0.16f,hipY+0.12f,0.2f),0.06f,0.06f,80,68,48);
   orb(mk(0,chestY-0.12f,lean+0.23f),0.035f,60,170,255);
+  for(int j=0;j<4;j++){
+    float u=0.14f+j*0.13f, y=hipY+(chestY-hipY)*u, z=lean*u+0.15f+0.04f*u;
+    limb(mk(-0.11f,y,z),mk(0.11f,y,z),0.075f,0.075f,(j&1)?70:105,(j&1)?72:105,(j&1)?80:104);
+  }
+  for(int j=0;j<7;j++){
+    float an=-1.9f+j*0.63f;
+    limb(mk(sinf(an)*0.19f,hipY+0.07f,cosf(an)*0.19f),mk(sinf(an)*0.21f,hipY-0.06f,cosf(an)*0.21f),0.085f,0.075f,82,74,56);
+  }
+  limb(mk(-0.16f,chestY+0.06f,lean+0.14f),mk(0.16f,chestY+0.06f,lean+0.14f),0.09f,0.09f,110,96,80);
+  limb(mk(0.22f,hipY+0.2f,lean-0.34f),mk(-0.24f,chestY+0.22f,lean-0.32f),0.07f,0.07f,40,42,52);
+  limb(mk(-0.24f,chestY+0.22f,lean-0.32f),mk(-0.37f,chestY+0.4f,lean-0.31f),0.055f,0.05f,30,32,40);
+  orb(mk(-0.38f,chestY+0.42f,lean-0.31f),0.035f,60,170,255);
+  for(int k=-1;k<=1;k+=2){
+    limb(mk(k*0.27f+chest.x,chestY+0.09f,lean),mk(k*0.47f+chest.x,chestY-0.05f,lean),0.14f,0.07f,170,170,164);
+    orb(mk(k*0.37f+chest.x,chestY,lean+0.11f),0.035f,60,170,255);
+  }
   /* hood, mask and eyes */
   V neck=mk(0,chestY+0.04f,lean+0.02f), top=mk(0,chestY+0.45f,lean-0.02f);
   limb(neck,top,0.38f,0.24f,95,82,68);
@@ -193,23 +220,31 @@ static void hunter(void){
   if(fire>24) orb(muz,0.12f,150,220,255);
   orb(el,0.065f,55,60,70); orb(gh,0.07f,55,60,70);
   orb(mk(muz.x,muz.y+0.01f,muz.z+0.02f),0.035f,60,170,255);
+  /* fingers, cuffs and forearm lights */
+  for(int j=-1;j<=1;j++){
+    limb(mk(hand.x+j*0.035f,hand.y+0.02f,hand.z+0.03f),mk(hand.x+j*0.035f,hand.y-0.04f,hand.z+0.08f),0.035f,0.022f,140,142,146);
+    limb(mk(gh.x+j*0.035f,gh.y,gh.z+0.04f),mk(gh.x+j*0.035f,gh.y-0.06f,gh.z+0.07f),0.035f,0.022f,140,142,146);
+  }
+  orb(mk((elbow.x+hand.x)/2,(elbow.y+hand.y)/2+0.04f,(elbow.z+hand.z)/2),0.045f,190,190,184);
+  orb(mk((el.x+gh.x)/2,(el.y+gh.y)/2+0.04f,(el.z+gh.z)/2),0.045f,190,190,184);
+  limb(mk(gh.x,gh.y,gh.z+0.04f),mk(gh.x,gh.y-0.17f,gh.z),0.07f,0.06f,45,48,58);
   /* ragged cape */
   float flow=speed*0.5f+(dash?0.5f:0)+(air?0.3f:0);
-  static const float low[7]={0.7f,0.4f,0.6f,0.28f,0.55f,0.36f,0.65f};
-  V g[7][4];
-  for(int i=0;i<7;i++) for(int j=0;j<4;j++){
-    float t2=j/3.0f, x=(-0.36f+i*0.12f)*(1+t2*0.9f);
-    float wave=sinf(idle*3+anim-j*1.3f+i*0.8f)*0.1f*t2*(0.4f+speed);
-    float top2=chestY+0.1f;
-    g[i][j]=mk(x, top2+(low[i]+flow*0.5f-top2)*t2, lean-0.22f-t2*(0.12f+flow)+wave);
+  static const float low[11]={0.75f,0.45f,0.68f,0.32f,0.55f,0.28f,0.6f,0.34f,0.58f,0.42f,0.7f};
+  V g[11][6];
+  for(int i=0;i<11;i++) for(int j=0;j<6;j++){
+    float t2=j/5.0f, x=(-0.36f+i*0.072f)*(1+t2*0.9f);
+    float wave=sinf(idle*3+anim-j*0.8f+i*0.55f)*0.1f*t2*(0.4f+speed);
+    float top2=chestY+0.1f, fold=(i&1)?0.04f*t2:0;
+    g[i][j]=mk(x, top2+(low[i]+flow*0.5f-top2)*t2, lean-0.22f-t2*(0.12f+flow)-fold+wave);
   }
-  for(int i=0;i<6;i++) for(int j=0;j<3;j++){
-    u32 col=tint(92,80,66,((i+j)&1)?1.0f:0.82f);
+  for(int i=0;i<10;i++) for(int j=0;j<5;j++){
+    u32 col=tint(92,80,66,((i&1)?0.8f:1.02f)-j*0.025f);
     add(g[i][j],g[i+1][j],g[i][j+1],col,0); add(g[i+1][j],g[i+1][j+1],g[i][j+1],col,0);
   }
-  for(int i=0;i<6;i++){
-    V m=mk((g[i][3].x+g[i+1][3].x)/2,fminf(g[i][3].y,g[i+1][3].y)-0.22f,g[i][3].z);
-    add(g[i][3],g[i+1][3],m,tint(92,80,66,0.7f),0);
+  for(int i=0;i<10;i++){
+    V m=mk((g[i][5].x+g[i+1][5].x)/2,fminf(g[i][5].y,g[i+1][5].y)-0.16f,g[i][5].z);
+    add(g[i][5],g[i+1][5],m,tint(92,80,66,0.65f),0);
   }
   qsort(tri,ntri,sizeof(Tri),nearer);
   for(int i=0;i<ntri;i++){ Tri *q=&tri[i];
@@ -313,7 +348,8 @@ static void draw(void){
 }
 int main(void){
   gfxInitDefault(); C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
-  C2D_Init(C2D_DEFAULT_MAX_OBJECTS); C2D_Prepare();
+  C2D_Init(8192); C2D_Prepare();
+  osSetSpeedupEnable(true);
   irrstInit();
   consoleInit(GFX_BOTTOM,NULL);
   printf("\n ASHFALL movement test\n\n Circle Pad  move\n B           jump (twice)\n A           dash\n C-stick     turn camera / aim\n R           shoot\n L (hold)    scope\n ZL          camera behind you\n Y           slash\n START       quit\n");
