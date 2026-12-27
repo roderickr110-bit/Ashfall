@@ -5,21 +5,23 @@
 #include <stdlib.h>
 
 #define RGB(r,g,b) C2D_Color32(r,g,b,255)
-#define FOC 260.0f
 #define NEARZ 0.5f
 typedef struct { float x,y,z; } V;
 
 static V p, vel;
 static float face, yaw, camx, camz, dashx, dashz;
 static int jumps, dash, cool;
+static float FOC=260.0f, scope, pitch;
+static int gun, fire;
+static struct { V p, v; int life; } shot[10];
 
 static V view(V w){
   float dx=w.x-camx, dz=w.z-camz, s=sinf(yaw), c=cosf(yaw);
-  V r={dx*c-dz*s, w.y-2.8f, dx*s+dz*c+7.0f};
+  V r={dx*c-dz*s, w.y-(2.8f+(p.y+1.65f-2.8f)*scope), dx*s+dz*c+7.0f*(1-scope)};
   return r;
 }
 static float sx(V v){ return 200+v.x/v.z*FOC; }
-static float sy(V v){ return 90-v.y/v.z*FOC; }
+static float sy(V v){ return 90+30*scope+pitch*FOC-v.y/v.z*FOC; }
 
 static void line(V a,V b,u32 col){
   a=view(a); b=view(b);
@@ -32,36 +34,55 @@ static void line(V a,V b,u32 col){
   C2D_DrawLine(sx(a),sy(a),col,sx(b),sy(b),col,1,0);
 }
 typedef struct { float x[3],y[3],z; u32 col; } Tri;
-static Tri tri[400]; static int ntri, atk;
-static float anim, idle;
+static Tri tri[1400]; static int ntri, atk;
+static float anim, idle, run, squash;
+static int hitno, comboWin, wasAir;
+static float twist, spin, poseR, flip;
+static float ease(float x){ x=fminf(fmaxf(x,0),1); return x*x*(3-2*x); }
 static V mk(float x,float y,float z){ V v={x,y,z}; return v; }
 static V world(V l){
+  float w=twist*fminf(fmaxf((l.y-0.9f)/0.5f,0),1)+spin;
+  float cw=cosf(w), sw=sinf(w), lx=l.x*cw+l.z*sw, lz=l.z*cw-l.x*sw;
+  l.x=lx; l.z=lz;
   float s=sinf(face), c=cosf(face);
   return view(mk(p.x+l.x*c+l.z*s, p.y+l.y, p.z-l.x*s+l.z*c));
 }
 static void add(V a,V b,V c,u32 col,float bias){
   V v[3]={world(a),world(b),world(c)};
-  if(ntri>=400 || v[0].z<NEARZ || v[1].z<NEARZ || v[2].z<NEARZ) return;
+  if(ntri>=1400 || v[0].z<NEARZ || v[1].z<NEARZ || v[2].z<NEARZ) return;
   Tri *t=&tri[ntri++];
   for(int i=0;i<3;i++){ t->x[i]=sx(v[i]); t->y[i]=sy(v[i]); }
   t->z=(v[0].z+v[1].z+v[2].z)/3+bias; t->col=col;
 }
 static V norm(V a){ float l=sqrtf(a.x*a.x+a.y*a.y+a.z*a.z); if(l<0.001f) return mk(1,0,0); return mk(a.x/l,a.y/l,a.z/l); }
 static V cross(V a,V b){ return mk(a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x); }
-/* a tapered four-sided block between two joints */
+static u32 tint(int r,int g,int b,float m){
+  return RGB((int)fminf(r*m,255),(int)fminf(g*m,255),(int)fminf(b*m,255));
+}
+/* tapered six-sided piece between two joints */
 static void limb(V a,V b,float wa,float wb,int r,int g,int bl){
   V d=mk(b.x-a.x,b.y-a.y,b.z-a.z), u=norm(cross(d,mk(0,0,1))), v=norm(cross(d,u));
-  V q[8];
-  for(int i=0;i<8;i++){
-    V o=(i&4)?b:a; float w=((i&4)?wb:wa)/2, i1=(i&1)?w:-w, i2=(i&2)?w:-w;
-    q[i]=mk(o.x+u.x*i1+v.x*i2, o.y+u.y*i1+v.y*i2, o.z+u.z*i1+v.z*i2);
+  V q[2][6];
+  for(int e=0;e<2;e++) for(int i=0;i<6;i++){
+    V o=e?b:a; float w=(e?wb:wa)*0.55f, c=cosf(i*1.0472f)*w, n=sinf(i*1.0472f)*w;
+    q[e][i]=mk(o.x+u.x*c+v.x*n, o.y+u.y*c+v.y*n, o.z+u.z*c+v.z*n);
   }
-  static const int F[6][4]={{0,1,3,2},{4,5,7,6},{0,1,5,4},{2,3,7,6},{0,2,6,4},{1,3,7,5}};
-  static const float sh[6]={0.7f,1.15f,0.6f,1.0f,0.85f,0.95f};
+  static const float sh[6]={1.15f,1.0f,0.8f,0.65f,0.8f,1.0f};
   for(int i=0;i<6;i++){
-    u32 col=RGB((int)fminf(r*sh[i],255),(int)fminf(g*sh[i],255),(int)fminf(bl*sh[i],255));
-    add(q[F[i][0]],q[F[i][1]],q[F[i][2]],col,0);
-    add(q[F[i][0]],q[F[i][2]],q[F[i][3]],col,0);
+    int j=(i+1)%6; u32 col=tint(r,g,bl,sh[i]);
+    add(q[0][i],q[0][j],q[1][j],col,0); add(q[0][i],q[1][j],q[1][i],col,0);
+  }
+  for(int i=1;i<5;i++){
+    add(q[0][0],q[0][i],q[0][i+1],tint(r,g,bl,0.6f),0);
+    add(q[1][0],q[1][i],q[1][i+1],tint(r,g,bl,1.2f),0);
+  }
+}
+/* round joint or armor pad */
+static void orb(V o,float w,int r,int g,int b){
+  V e[4]={mk(o.x+w,o.y,o.z),mk(o.x,o.y,o.z+w),mk(o.x-w,o.y,o.z),mk(o.x,o.y,o.z-w)};
+  for(int i=0;i<4;i++){
+    add(e[i],e[(i+1)%4],mk(o.x,o.y+w,o.z),tint(r,g,b,1.25f-i*0.15f),-0.02f);
+    add(e[i],e[(i+1)%4],mk(o.x,o.y-w,o.z),tint(r,g,b,0.8f-i*0.08f),-0.02f);
   }
 }
 static int nearer(const void *a,const void *b){
@@ -70,23 +91,49 @@ static int nearer(const void *a,const void *b){
 }
 static void hunter(void){
   ntri=0;
-  float speed=fminf(sqrtf(vel.x*vel.x+vel.z*vel.z)/0.14f,1);
+  float target=fminf(sqrtf(vel.x*vel.x+vel.z*vel.z)/0.14f,1);
+  run+=(target-run)*0.12f; float speed=run;
   int air=p.y>0.01f;
-  float swing=air?0:sinf(anim)*0.45f*speed;
-  float bob=air?0:fabsf(cosf(anim))*0.07f*speed+sinf(idle)*0.015f;
-  float lean=dash?0.35f:0.12f*speed;
+  if(wasAir && !air) squash=0.18f;
+  wasAir=air; squash*=0.82f;
+  float swing=air?0:sinf(anim)*0.5f*speed;
+  float bob=(air?0:fabsf(cosf(anim))*0.09f*speed+sinf(idle)*0.02f)-squash;
+  float lean=dash?0.42f:0.16f*speed;
   float hipY=0.95f+bob, chestY=1.55f+bob;
-  V chest=mk(0,chestY,lean);
-  /* legs */
+  /* attack curve: wind up, strike, settle */
+  float t=atk?1-atk/18.0f:0;
+  float wind=ease(t/0.25f), hitt=ease((t-0.25f)/0.35f), back=ease((t-0.7f)/0.3f);
+  float cut=atk?-0.25f*wind+1.25f*hitt:0;
+  float wantTw=atk?(hitno==1?-1:1)*(0.7f*wind-1.4f*hitt)*(1-back):sinf(anim)*0.22f*speed;
+  twist+=(wantTw-twist)*(atk?0.6f:0.2f);
+  if(atk) lean+=0.18f*hitt*(1-back);
+  poseR+=((atk?0:speed)-poseR)*0.15f;
+  if(air && jumps==2 && flip<6.283f) flip+=0.35f;
+  if(!air) flip=0;
+  spin=flip<6.283f?flip:0;
+  float sway=sinf(idle*0.7f)*0.03f*(1-speed);
+  V chest=mk(swing*0.06f+sway,chestY,lean);
   for(int k=-1;k<=1;k+=2){
-    float z=swing*k, lift=air?0.3f:fmaxf(0,cosf(anim)*k)*0.2f*speed;
-    V hip=mk(k*0.14f,hipY,0), knee=mk(k*0.24f,0.52f+lift,z*0.5f+0.08f), foot=mk(k*0.3f,0.08f+lift,z);
-    limb(hip,knee,0.2f,0.13f,165,165,160);
-    limb(knee,foot,0.18f,0.1f,140,140,138);
-    limb(foot,mk(foot.x,foot.y-0.04f,foot.z+0.2f),0.14f,0.09f,50,52,58);
+    float z=swing*k*1.25f, lift=air?(vel.y>0?0.4f:0.18f)+(k>0?0.14f:0):fmaxf(0,cosf(anim)*k)*0.45f*speed;
+    if(atk){ z+=k*0.28f*hitt*(1-back); }
+    V hip=mk(k*0.14f,hipY,0), knee=mk(k*0.23f,0.52f+lift*0.6f-squash*0.5f,z*0.5f+0.1f+squash), foot=mk(k*0.3f,0.09f+lift,z-(air?0.15f:0));
+    V mid=mk((hip.x+knee.x)/2,(hip.y+knee.y)/2,(hip.z+knee.z)/2+0.03f);
+    limb(hip,mid,0.17f,0.22f,165,165,160); limb(mid,knee,0.22f,0.11f,150,150,146);
+    orb(knee,0.085f,55,60,70); orb(mk(knee.x+k*0.07f,knee.y,knee.z),0.035f,60,170,255);
+    V calf=mk((knee.x+foot.x)/2,(knee.y+foot.y)/2,(knee.z+foot.z)/2);
+    limb(knee,calf,0.12f,0.2f,70,72,80); limb(calf,foot,0.2f,0.09f,155,155,150);
+    orb(foot,0.065f,55,60,70);
+    limb(foot,mk(foot.x,foot.y-0.04f,foot.z+0.22f),0.15f,0.08f,50,52,58);
   }
   limb(mk(0,hipY-0.05f,0),chest,0.26f,0.46f,55,55,62);
   limb(mk(0,hipY,0),mk(0,hipY+0.09f,0),0.36f,0.36f,85,75,55);
+  for(int k=-1;k<=1;k+=2){
+    limb(mk(k*0.03f,chestY-0.22f,lean*0.7f+0.14f),mk(k*0.17f,chestY-0.02f,lean+0.17f),0.1f,0.16f,150,150,146);
+    limb(mk(k*0.2f,hipY+0.04f,0.17f),mk(k*0.21f,hipY-0.14f,0.19f),0.11f,0.1f,100,86,60);
+    orb(mk(k*0.33f+chest.x,chestY,lean),0.14f,120,108,90);
+  }
+  limb(mk(-0.2f,chestY+0.02f,lean+0.2f),mk(0.16f,hipY+0.12f,0.2f),0.06f,0.06f,80,68,48);
+  orb(mk(0,chestY-0.12f,lean+0.23f),0.035f,60,170,255);
   /* hood, mask and eyes */
   V neck=mk(0,chestY+0.04f,lean+0.02f), top=mk(0,chestY+0.45f,lean-0.02f);
   limb(neck,top,0.38f,0.24f,95,82,68);
@@ -94,43 +141,76 @@ static void hunter(void){
   for(int k=-1;k<=1;k+=2)
     add(mk(k*0.02f,chestY+0.22f,lean+0.27f),mk(k*0.1f,chestY+0.29f,lean+0.25f),mk(k*0.09f,chestY+0.23f,lean+0.25f),RGB(60,170,255),-0.15f);
   /* sword arm, right hand */
-  float t=atk?1-atk/18.0f:0;
-  V rs=mk(0.3f,chestY-0.02f,lean), ls=mk(-0.3f,chestY-0.02f,lean);
-  V hand=mk(0.55f,1.0f+bob,0.15f-swing*0.5f), tip=mk(1.0f,0.35f+bob,0.75f-swing*0.5f);
+  V rs=mk(0.3f+chest.x,chestY-0.02f,lean), ls=mk(-0.3f+chest.x,chestY-0.02f,lean);
+  /* blade trails behind while running */
+  V hand=mk(0.55f,1.0f+bob+0.1f*poseR,0.15f-0.4f*poseR-swing*0.3f);
+  V tip=mk(1.0f-0.3f*poseR,0.35f+bob+0.4f*poseR,0.75f-2.1f*poseR-swing*0.3f);
   if(atk){
-    float a=1.9f-t*3.8f;
-    hand=mk(sinf(a)*0.55f,1.3f,cosf(a)*0.55f);
-    tip=mk(sinf(a-0.3f)*1.7f,1.2f,cosf(a-0.3f)*1.7f);
-    add(hand,tip,mk(sinf(a+0.7f)*1.6f,1.25f,cosf(a+0.7f)*1.6f),RGB(120,200,255),0);
+    V h[3], tp[3];
+    for(int i=0;i<3;i++){
+      float ei=cut-i*0.16f*hitt*(1-back), a=(hitno==1?-1.9f+ei*3.8f:1.9f-ei*3.8f), y=1.3f;
+      h[i]=mk(sinf(a)*0.55f,y,cosf(a)*0.55f); tp[i]=mk(sinf(a)*1.7f,y-0.1f,cosf(a)*1.7f);
+      if(hitno==2){ float u=2.4f-ei*3.4f;
+        h[i]=mk(0.25f,1.4f+sinf(u)*0.55f,cosf(u)*0.55f); tp[i]=mk(0.25f,1.4f+sinf(u)*1.6f,cosf(u)*1.6f); }
+    }
+    hand=h[0]; tip=tp[0];
+    for(int i=0;i<2;i++){
+      u32 c=i?RGB(60,100,200):RGB(140,210,255);
+      add(tp[i],tp[i+1],h[i],c,0.05f);
+    }
   }
   V elbow=mk((rs.x+hand.x)/2+0.1f,(rs.y+hand.y)/2,(rs.z+hand.z)/2-0.08f);
   limb(rs,elbow,0.15f,0.11f,160,160,155); limb(elbow,hand,0.12f,0.1f,70,72,80);
-  limb(hand,tip,0.07f,0.02f,110,190,255);
+  orb(elbow,0.065f,55,60,70); orb(hand,0.07f,55,60,70);
+  limb(hand,tip,0.08f,0.015f,110,190,255);
   /* pistol arm, raised like the picture */
-  V el=mk(-0.58f,chestY-0.2f,lean+0.05f), gh=mk(-0.7f,chestY+0.12f,lean+0.18f+swing*0.2f);
+  float pump=swing*poseR;
+  V el=mk(-0.58f+0.14f*poseR,chestY-0.2f-0.12f*poseR,lean+0.05f+pump*0.4f);
+  V gh=mk(-0.7f+0.24f*poseR,chestY+0.12f-0.5f*poseR+sinf(idle)*0.02f,lean+0.18f+pump*0.9f);
+  if(gun){
+    float kick=fire>7?0.1f:0;
+    el=mk(-0.34f,chestY-0.08f,lean+0.34f);
+    gh=mk(-0.22f,chestY-0.1f+kick,lean+0.66f-kick);
+  }
   limb(ls,el,0.15f,0.11f,160,160,155); limb(el,gh,0.12f,0.1f,70,72,80);
-  limb(gh,mk(gh.x-0.1f,gh.y+0.18f,gh.z+0.38f),0.13f,0.09f,30,32,40);
+  V muz=gun?mk(gh.x,gh.y+0.05f,gh.z+0.42f):mk(gh.x-0.1f,gh.y+0.18f,gh.z+0.38f);
+  limb(gh,muz,0.13f,0.09f,30,32,40);
+  if(fire>7) orb(muz,0.12f,150,220,255);
+  orb(el,0.065f,55,60,70); orb(gh,0.07f,55,60,70);
+  orb(mk(muz.x,muz.y+0.01f,muz.z+0.02f),0.035f,60,170,255);
   /* ragged cape */
   float flow=speed*0.5f+(dash?0.5f:0)+(air?0.3f:0);
-  float low[6]={0.75f,0.4f,0.65f,0.3f,0.6f,0.45f};
-  for(int i=0;i<5;i++){
-    float x0=-0.36f+i*0.144f, x1=x0+0.144f;
-    float wave=sinf(idle*3+anim+i)*0.07f*(0.4f+speed);
-    V a=mk(x0,chestY+0.08f,lean-0.22f), b=mk(x1,chestY+0.08f,lean-0.22f);
-    V c=mk(x0*1.7f,low[i]+flow*0.4f,-0.3f-flow+wave), d=mk(x1*1.7f,low[i+1]+flow*0.4f,-0.3f-flow-wave);
-    u32 col=(i&1)?RGB(92,80,66):RGB(76,66,55);
-    add(a,b,c,col,0); add(b,d,c,col,0);
-    add(c,d,mk((c.x+d.x)/2,fminf(c.y,d.y)-0.25f,c.z),col,0);
+  static const float low[7]={0.7f,0.4f,0.6f,0.28f,0.55f,0.36f,0.65f};
+  V g[7][4];
+  for(int i=0;i<7;i++) for(int j=0;j<4;j++){
+    float t2=j/3.0f, x=(-0.36f+i*0.12f)*(1+t2*0.9f);
+    float wave=sinf(idle*3+anim-j*1.3f+i*0.8f)*0.1f*t2*(0.4f+speed);
+    float top2=chestY+0.1f;
+    g[i][j]=mk(x, top2+(low[i]+flow*0.5f-top2)*t2, lean-0.22f-t2*(0.12f+flow)+wave);
+  }
+  for(int i=0;i<6;i++) for(int j=0;j<3;j++){
+    u32 col=tint(92,80,66,((i+j)&1)?1.0f:0.82f);
+    add(g[i][j],g[i+1][j],g[i][j+1],col,0); add(g[i+1][j],g[i+1][j+1],g[i][j+1],col,0);
+  }
+  for(int i=0;i<6;i++){
+    V m=mk((g[i][3].x+g[i+1][3].x)/2,fminf(g[i][3].y,g[i+1][3].y)-0.22f,g[i][3].z);
+    add(g[i][3],g[i+1][3],m,tint(92,80,66,0.7f),0);
   }
   qsort(tri,ntri,sizeof(Tri),nearer);
   for(int i=0;i<ntri;i++){ Tri *q=&tri[i];
     C2D_DrawTriangle(q->x[0],q->y[0],q->col,q->x[1],q->y[1],q->col,q->x[2],q->y[2],q->col,0); }
 }
 static void update(u32 down,u32 held){
-  circlePosition pad;
-  hidCircleRead(&pad);
-  if(held&KEY_L) yaw-=0.04f;
-  if(held&KEY_R) yaw+=0.04f;
+  circlePosition pad, cs;
+  hidCircleRead(&pad); hidCstickRead(&cs);
+  float sens=(held&KEY_L)?0.00012f:0.0003f;
+  if(abs(cs.dx)>20) yaw+=cs.dx*sens;
+  if((held&KEY_L) && abs(cs.dy)>20) pitch+=cs.dy*sens;
+  pitch=fminf(fmaxf(pitch,-0.4f),0.4f);
+  if(held&KEY_DLEFT) yaw-=(held&KEY_L)?0.012f:0.04f;
+  if(held&KEY_DRIGHT) yaw+=(held&KEY_L)?0.012f:0.04f;
+  if((held&KEY_L) && (held&KEY_DUP)) pitch=fminf(pitch+0.008f,0.4f);
+  if((held&KEY_L) && (held&KEY_DDOWN)) pitch=fmaxf(pitch-0.008f,-0.4f);
   if(down&KEY_ZL) yaw=face;
 
   float ix=pad.dx/150.0f, iy=pad.dy/150.0f;
@@ -153,16 +233,36 @@ static void update(u32 down,u32 held){
   if(dash){ p.x+=dashx*0.35f; p.z+=dashz*0.35f; dash--; vel.y=0; }
   else { p.x+=vel.x; p.z+=vel.z; vel.y-=0.011f; p.y+=vel.y; }
   if(cool) cool--;
-  if((down&KEY_Y) && !atk) atk=18; else if(atk) atk--;
+  if((down&KEY_Y) && atk<6){ hitno=comboWin?(hitno+1)%3:0; atk=18; comboWin=36; } else if(atk) atk--;
+  if(comboWin) comboWin--;
   anim+=sqrtf(vel.x*vel.x+vel.z*vel.z)*1.8f; idle+=0.05f;
   if(p.y<=0){ p.y=0; vel.y=0; jumps=0; }
   p.x=fminf(fmaxf(p.x,-14),14);
   p.z=fminf(fmaxf(p.z,-14),14);
-  camx+=(p.x-camx)*0.15f;
-  camz+=(p.z-camz)*0.15f;
+  int aim=(held&KEY_L)!=0;
+  scope+=((aim?1.0f:0.0f)-scope)*0.3f;
+  if(!aim) pitch*=0.8f;
+  FOC=260+340*scope;
+  camx+=(p.x-camx)*(0.15f+0.85f*scope);
+  camz+=(p.z-camz)*(0.15f+0.85f*scope);
+  if(aim) face=yaw;
+  if(gun) gun--; if(fire) fire--;
+  if((held&KEY_R) && !fire){
+    fire=10; gun=24;
+    float a=aim?yaw:face, dx=sinf(a), dz=cosf(a);
+    for(int i=0;i<10;i++) if(!shot[i].life){
+      V o={p.x+dx*0.9f, p.y+(aim?1.5f:1.45f), p.z+dz*0.9f};
+      V v={dx*0.9f, aim?pitch*0.9f:0, dz*0.9f};
+      shot[i].p=o; shot[i].v=v; shot[i].life=30; break;
+    }
+  }
+  for(int i=0;i<10;i++) if(shot[i].life){
+    shot[i].p.x+=shot[i].v.x; shot[i].p.y+=shot[i].v.y; shot[i].p.z+=shot[i].v.z;
+    shot[i].life--; if(shot[i].p.y<0) shot[i].life=0;
+  }
 }
 static void draw(void){
-  C2D_DrawRectSolid(0,0,0,400,90,RGB(35,18,40));
+  C2D_DrawRectSolid(0,0,0,400,sy((V){0,0,1}),RGB(35,18,40));
   for(int i=-15;i<=15;i+=3){
     V a={i,0,-15}, b={i,0,15}, c={-15,0,i}, d={15,0,i};
     line(a,b,RGB(90,70,100)); line(c,d,RGB(90,70,100));
@@ -175,13 +275,29 @@ static void draw(void){
   V l={p.x-0.5f,0,p.z}, r={p.x+0.5f,0,p.z}, f={p.x,0,p.z-0.5f}, k={p.x,0,p.z+0.5f};
   line(l,r,RGB(0,0,0)); line(f,k,RGB(0,0,0));
 
-  hunter();
+  if(scope<0.5f) hunter();
+  for(int i=0;i<10;i++) if(shot[i].life){
+    V a=shot[i].p, b={a.x-shot[i].v.x*0.8f, a.y-shot[i].v.y*0.8f, a.z-shot[i].v.z*0.8f};
+    line(a,b,RGB(130,215,255));
+  }
+  if(scope>0.5f){
+    u32 k=RGB(0,0,0), c=RGB(90,220,255);
+    C2D_DrawRectSolid(0,0,0,80,240,k); C2D_DrawRectSolid(320,0,0,80,240,k);
+    for(int i=0;i<32;i++){
+      float a=i*0.19635f, b=(i+1)*0.19635f;
+      C2D_DrawLine(200+cosf(a)*112,120+sinf(a)*112,k,200+cosf(b)*112,120+sinf(b)*112,k,8,0);
+    }
+    C2D_DrawLine(170,120,c,192,120,c,1,0); C2D_DrawLine(208,120,c,230,120,c,1,0);
+    C2D_DrawLine(200,90,c,200,112,c,1,0); C2D_DrawLine(200,128,c,200,150,c,1,0);
+    C2D_DrawRectSolid(199,119,0,2,2,c);
+  }
 }
 int main(void){
   gfxInitDefault(); C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
   C2D_Init(C2D_DEFAULT_MAX_OBJECTS); C2D_Prepare();
+  irrstInit();
   consoleInit(GFX_BOTTOM,NULL);
-  printf("\n ASHFALL movement test\n\n Circle Pad  move\n B           jump (twice)\n A           dash\n L/R         turn camera\n ZL          camera behind you\n Y           slash\n START       quit\n");
+  printf("\n ASHFALL movement test\n\n Circle Pad  move\n B           jump (twice)\n A           dash\n C-stick     turn camera / aim\n R           shoot\n L (hold)    scope\n ZL          camera behind you\n Y           slash\n START       quit\n");
   C3D_RenderTarget *top=C2D_CreateScreenTarget(GFX_TOP,GFX_LEFT);
   while(aptMainLoop()){
     hidScanInput();
@@ -192,6 +308,6 @@ int main(void){
     C2D_TargetClear(top,RGB(22,16,28)); C2D_SceneBegin(top); draw();
     C3D_FrameEnd(0);
   }
-  C2D_Fini(); C3D_Fini(); gfxExit();
+  irrstExit(); C2D_Fini(); C3D_Fini(); gfxExit();
   return 0;
 }
