@@ -74,7 +74,7 @@ static u32 tint(int r,int g,int b,float m){
 static void limb(V a,V b,float wa,float wb,int r,int g,int bl){
   V d=mk(b.x-a.x,b.y-a.y,b.z-a.z), u=norm(cross(d,mk(0,0,1))), v=norm(cross(d,u));
   V q[2][10];
-  for(int e=0;e<2;e++) for(int i=0;i<6;i++){
+  for(int e=0;e<2;e++) for(int i=0;i<10;i++){
     V o=e?b:a; float w=(e?wb:wa)*0.55f, c=cosf(i*0.62832f)*w, n=sinf(i*0.62832f)*w;
     q[e][i]=mk(o.x+u.x*c+v.x*n, o.y+u.y*c+v.y*n, o.z+u.z*c+v.z*n);
   }
