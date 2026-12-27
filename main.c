@@ -2,157 +2,135 @@
 #include <citro2d.h>
 #include <math.h>
 #include <stdio.h>
-#include <string.h>
+#include <stdlib.h>
 
-#define N 8
-#define FLOOR 200.0f
 #define RGB(r,g,b) C2D_Color32(r,g,b,255)
-typedef struct { float x,y,vy; int hp,max,stun,boss; } Foe;
+#define FOC 260.0f
+#define NEARZ 0.5f
+typedef struct { float x,y,z; } V;
 
-static Foe f[N];
-static float px,py,vy,style,devil;
-static int hp,face,wave,score,atk,combo,window,shot,inv,form,last;
-static C2D_TextBuf buf;
+static V p, vel;
+static float face, yaw, camx, camz, dashx, dashz;
+static int jumps, dash, cool;
 
-static void spawn(void){
-  wave++;
-  memset(f,0,sizeof f);
-  int boss = wave%5==0, n = boss?1:(wave<6?wave+1:N-1);
-  for(int i=0;i<n;i++){
-    f[i].x = (i%2) ? 420+i*35 : -20-i*35;
-    f[i].y = FLOOR; f[i].boss = boss;
-    f[i].hp = f[i].max = boss ? 60+wave*4 : 8+wave;
+static V view(V w){
+  float dx=w.x-camx, dz=w.z-camz, s=sinf(yaw), c=cosf(yaw);
+  V r={dx*c-dz*s, w.y-2.8f, dx*s+dz*c+7.0f};
+  return r;
+}
+static float sx(V v){ return 200+v.x/v.z*FOC; }
+static float sy(V v){ return 90-v.y/v.z*FOC; }
+
+static void line(V a,V b,u32 col){
+  a=view(a); b=view(b);
+  if(a.z<NEARZ && b.z<NEARZ) return;
+  if(a.z<NEARZ || b.z<NEARZ){
+    float t=(NEARZ-a.z)/(b.z-a.z);
+    V m={a.x+(b.x-a.x)*t, a.y+(b.y-a.y)*t, NEARZ};
+    if(a.z<NEARZ) a=m; else b=m;
   }
+  C2D_DrawLine(sx(a),sy(a),col,sx(b),sy(b),col,1,0);
 }
-static void reset(void){
-  px=200; py=FLOOR; vy=style=devil=0; hp=100; face=1;
-  wave=score=atk=combo=window=shot=inv=form=last=0;
-  spawn();
-}
-static void hit(Foe *e,int dmg,int move,float lift){
-  e->hp -= form?dmg*2:dmg;
-  e->stun = 18;
-  if(!e->boss){
-    e->x += face*4;
-    if(lift>0) e->vy=-lift;
-    else if(e->y<FLOOR) e->vy=-2.2f;
+/* box placed relative to the player and turned to face a direction */
+static void box(float ox,float oy,float oz,float w,float h,float d,int r,int g,int b){
+  static const int F[6][4]={{0,1,3,2},{4,5,7,6},{0,1,5,4},{2,3,7,6},{0,2,6,4},{1,3,7,5}};
+  static const float shade[6]={0.7f,1.0f,0.5f,1.1f,0.8f,0.9f};
+  V v[8]; float depth[6]; int order[6];
+  float s=sinf(face), c=cosf(face);
+  for(int i=0;i<8;i++){
+    float x=ox+((i&1)?w:-w)/2, y=oy+((i&2)?h:0), z=oz+((i&4)?d:-d)/2;
+    V q={p.x+x*c+z*s, p.y+y, p.z-x*s+z*c};
+    v[i]=view(q);
+    if(v[i].z<NEARZ) return;
   }
-  style += (move!=last)?16:5; if(style>100) style=100;
-  last=move;
-  if(!form){ devil+=3; if(devil>100) devil=100; }
-  score += 10*(1+(int)(style/25));
-}
-static void slash(int move,int dmg,float lift){
-  for(int i=0;i<N;i++){
-    Foe *e=&f[i]; if(e->hp<=0) continue;
-    float dx=(e->x-px)*face;
-    if(dx>-12 && dx<(e->boss?70:52) && fabsf(e->y-py)<45) hit(e,dmg,move,lift);
+  for(int i=0;i<6;i++){
+    depth[i]=v[F[i][0]].z+v[F[i][1]].z+v[F[i][2]].z+v[F[i][3]].z;
+    int j=i;
+    while(j>0 && depth[order[j-1]]<depth[i]){ order[j]=order[j-1]; j--; }
+    order[j]=i;
+  }
+  for(int k=0;k<6;k++){
+    int i=order[k]; float m=shade[i];
+    u32 col=RGB((int)fminf(r*m,255),(int)fminf(g*m,255),(int)fminf(b*m,255));
+    V a=v[F[i][0]], bb=v[F[i][1]], cc=v[F[i][2]], dd=v[F[i][3]];
+    C2D_DrawTriangle(sx(a),sy(a),col,sx(bb),sy(bb),col,sx(cc),sy(cc),col,0);
+    C2D_DrawTriangle(sx(a),sy(a),col,sx(cc),sy(cc),col,sx(dd),sy(dd),col,0);
   }
 }
 static void update(u32 down,u32 held){
-  if(held&KEY_LEFT){ px-=form?3.5f:2.6f; face=-1; }
-  if(held&KEY_RIGHT){ px+=form?3.5f:2.6f; face=1; }
-  if(px<10) px=10; if(px>390) px=390;
-  if((down&KEY_B) && py>=FLOOR) vy=-7;
-  if((down&KEY_Y) && atk<5){
-    if(held&KEY_UP){ slash(4,4,7); vy=-6.5f; combo=0; }
-    else{
-      combo = window ? (combo%3)+1 : 1;
-      slash(py<FLOOR?5:combo, combo==3?6:3, combo==3&&py>=FLOOR?3:0);
-      if(py<FLOOR) vy=-1.5f;
-    }
-    atk=12; window=30;
-  }
-  if((held&KEY_X) && !shot){
-    int best=-1; float bd=999;
-    for(int i=0;i<N;i++){
-      float d=(f[i].x-px)*face;
-      if(f[i].hp>0 && d>0 && d<bd && fabsf(f[i].y-py)<40){ bd=d; best=i; }
-    }
-    if(best>=0) hit(&f[best],1,6,0);
-    shot=10; if(py<FLOOR && vy>0) vy=0;
-  }
-  if((down&KEY_R) && devil>=100) form=1;
-  if(form){ devil-=0.25f; if(hp<100 && (int)devil%8==0) hp++; if(devil<=0){form=0;devil=0;} }
+  circlePosition pad, cs;
+  hidCircleRead(&pad); hidCstickRead(&cs);
+  if(abs(cs.dx)>20) yaw+=cs.dx*0.0003f;
+  if(held&KEY_L) yaw-=0.04f;
+  if(held&KEY_R) yaw+=0.04f;
+  if(down&KEY_ZL) yaw=face;
 
-  vy+=0.35f; py+=vy; if(py>FLOOR){py=FLOOR;vy=0;}
-  if(atk) atk--; if(window) window--; if(shot) shot--; if(inv) inv--;
-  if(style>0) style-=0.12f;
+  float ix=pad.dx/150.0f, iy=pad.dy/150.0f;
+  if(fabsf(ix)<0.12f) ix=0;
+  if(fabsf(iy)<0.12f) iy=0;
+  float len=sqrtf(ix*ix+iy*iy);
+  if(len>1){ ix/=len; iy/=len; }
+  float s=sinf(yaw), c=cosf(yaw);
+  float wx=ix*c+iy*s, wz=iy*c-ix*s;
 
-  int alive=0;
-  for(int i=0;i<N;i++){
-    Foe *e=&f[i]; if(e->hp<=0) continue;
-    alive++;
-    e->vy+=0.28f; e->y+=e->vy; if(e->y>FLOOR){e->y=FLOOR;e->vy=0;}
-    if(e->stun){ e->stun--; continue; }
-    float d=px-e->x, sp=e->boss?0.7f:0.6f+wave*0.04f;
-    if(fabsf(d)>14) e->x += d>0?sp:-sp;
-    if(!inv && fabsf(d)<(e->boss?28:18) && fabsf(e->y-py)<28){
-      hp -= e->boss?18:8; inv=50; style=0;
-    }
+  vel.x+=(wx*0.14f-vel.x)*0.25f;
+  vel.z+=(wz*0.14f-vel.z)*0.25f;
+  if(len>0){
+    float t=atan2f(wx,wz), diff=atan2f(sinf(t-face),cosf(t-face));
+    face+=diff*0.3f;
   }
-  if(!alive){ hp+=20; if(hp>100) hp=100; spawn(); }
+  if((down&KEY_A) && !cool){ dash=12; cool=30; dashx=sinf(face); dashz=cosf(face); }
+  if((down&KEY_B) && jumps<2){ vel.y=0.2f; jumps++; }
+
+  if(dash){ p.x+=dashx*0.35f; p.z+=dashz*0.35f; dash--; vel.y=0; }
+  else { p.x+=vel.x; p.z+=vel.z; vel.y-=0.011f; p.y+=vel.y; }
+  if(cool) cool--;
+  if(p.y<=0){ p.y=0; vel.y=0; jumps=0; }
+  p.x=fminf(fmaxf(p.x,-14),14);
+  p.z=fminf(fmaxf(p.z,-14),14);
+  camx+=(p.x-camx)*0.15f;
+  camz+=(p.z-camz)*0.15f;
 }
-static void box(float x,float y,float w,float h,u32 c){ C2D_DrawRectSolid(x,y,0,w,h,c); }
-static void text(float x,float y,float s,u32 c,const char *str){
-  C2D_Text t; C2D_TextParse(&t,buf,str); C2D_TextOptimize(&t);
-  C2D_DrawText(&t,C2D_WithColor,x,y,0,s,s,c);
-}
-static void draw_top(void){
-  C2D_DrawCircleSolid(320,50,0,28,RGB(190,40,50));
-  for(int i=0;i<8;i++) box(i*55,110+(i*37)%50,30,100,RGB(35,25,45));
-  box(0,FLOOR,400,40,RGB(55,45,55));
-  for(int i=0;i<N;i++){
-    Foe *e=&f[i]; if(e->hp<=0) continue;
-    float w=e->boss?40:20,h=e->boss?56:28,x=e->x-w/2,y=e->y-h;
-    u32 c=e->stun?RGB(255,255,255):e->boss?RGB(150,50,160):RGB(110,140,70);
-    box(x,y,w,h,c);
-    C2D_DrawTriangle(x,y,c,x+6,y,c,x,y-9,c,0);
-    C2D_DrawTriangle(x+w,y,c,x+w-6,y,c,x+w,y-9,c,0);
-    box(x+4,y+7,4,4,RGB(255,60,40)); box(x+w-8,y+7,4,4,RGB(255,60,40));
-    box(x,y-14,w*e->hp/(float)e->max,3,RGB(230,60,60));
+static void draw(void){
+  C2D_DrawRectSolid(0,0,0,400,90,RGB(35,18,40));
+  for(int i=-15;i<=15;i+=3){
+    V a={i,0,-15}, b={i,0,15}, c={-15,0,i}, d={15,0,i};
+    line(a,b,RGB(90,70,100)); line(c,d,RGB(90,70,100));
   }
-  if(!(inv&4)){
-    u32 coat=form?RGB(255,120,20):RGB(40,90,190);
-    box(px-8,py-24,16,24,coat);
-    C2D_DrawTriangle(px-face*8,py-22,coat,px-face*8,py,coat,px-face*20,py-2,coat,0);
-    C2D_DrawCircleSolid(px,py-29,0,7,RGB(240,200,170));
-    box(px-7,py-38,14,6,RGB(230,230,240));
+  for(int x=-15;x<=15;x+=10) for(int z=-15;z<=15;z+=30){
+    V a={x,0,z}, b={x,5,z};
+    line(a,b,RGB(200,120,80));
   }
-  if(atk) C2D_DrawTriangle(px+face*8,py-20,RGB(255,255,255),px+face*52,py-36,RGB(120,220,255),px+face*46,py-4,RGB(120,220,255),0);
-  else box(px+(face>0?-11:8),py-40,3,28,RGB(200,200,210));
-  if(shot>6) box(face>0?px+10:0,py-16,face>0?390-px:px-10,2,RGB(255,230,120));
-}
-static void draw_bottom(void){
-  char s[64];
-  const char *ranks[]={"D","C","B","A","S"};
-  int r=(int)(style/22); if(r>4) r=4;
-  snprintf(s,sizeof s,"Wave %d    Score %d",wave,score); text(20,14,0.6f,RGB(255,255,255),s);
-  text(20,45,0.5f,RGB(255,255,255),"HEALTH"); box(100,48,200*(hp>0?hp:0)/100.0f,12,RGB(220,60,60));
-  text(20,68,0.5f,RGB(255,255,255),"FURY"); box(100,71,2*devil,12,RGB(255,150,30));
-  text(140,95,2.0f,RGB(120,220,255),ranks[r]);
-  text(20,170,0.45f,RGB(200,200,200),"Y sword   Up+Y launch   X guns   B jump");
-  text(20,190,0.45f,RGB(200,200,200),"R fury (full bar)   SELECT quit");
-  if(hp<=0) text(60,215,0.6f,RGB(255,80,80),"You fell. START to retry");
+  /* shadow */
+  V l={p.x-0.5f,0,p.z}, r={p.x+0.5f,0,p.z}, f={p.x,0,p.z-0.5f}, k={p.x,0,p.z+0.5f};
+  line(l,r,RGB(0,0,0)); line(f,k,RGB(0,0,0));
+
+  /* farther parts first: sword is on the back */
+  int back=cosf(face-yaw)>0;
+  if(!back) box(0,0.5f,-0.3f,0.12f,1.3f,0.08f,200,200,215);
+  box(-0.18f,0,0,0.22f,0.6f,0.25f,45,40,55);
+  box(0.18f,0,0,0.22f,0.6f,0.25f,45,40,55);
+  box(0,0.6f,0,0.7f,0.75f,0.4f,40,90,190);
+  box(0,1.38f,0,0.42f,0.42f,0.42f,230,190,160);
+  box(0,1.72f,-0.03f,0.48f,0.16f,0.5f,225,225,235);
+  if(back) box(0,0.5f,-0.3f,0.12f,1.3f,0.08f,200,200,215);
 }
 int main(void){
   gfxInitDefault(); C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
   C2D_Init(C2D_DEFAULT_MAX_OBJECTS); C2D_Prepare();
+  irrstInit();
+  consoleInit(GFX_BOTTOM,NULL);
+  printf("\n ASHFALL movement test\n\n Circle Pad  move\n B           jump (twice)\n A           dash\n C-stick/L/R turn camera\n ZL          camera behind you\n START       quit\n");
   C3D_RenderTarget *top=C2D_CreateScreenTarget(GFX_TOP,GFX_LEFT);
-  C3D_RenderTarget *bot=C2D_CreateScreenTarget(GFX_BOTTOM,GFX_LEFT);
-  buf=C2D_TextBufNew(1024);
-  reset();
   while(aptMainLoop()){
     hidScanInput();
-    u32 down=hidKeysDown(), held=hidKeysHeld();
-    if(down&KEY_SELECT) break;
-    if(hp>0) update(down,held); else if(down&KEY_START) reset();
-    C2D_TextBufClear(buf);
+    u32 down=hidKeysDown();
+    if(down&KEY_START) break;
+    update(down,hidKeysHeld());
     C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
-    C2D_TargetClear(top,RGB(20,12,28)); C2D_SceneBegin(top); draw_top();
-    C2D_TargetClear(bot,RGB(16,16,22)); C2D_SceneBegin(bot); draw_bottom();
+    C2D_TargetClear(top,RGB(22,16,28)); C2D_SceneBegin(top); draw();
     C3D_FrameEnd(0);
   }
-  C2D_TextBufDelete(buf); C2D_Fini(); C3D_Fini(); gfxExit();
+  irrstExit(); C2D_Fini(); C3D_Fini(); gfxExit();
   return 0;
 }
