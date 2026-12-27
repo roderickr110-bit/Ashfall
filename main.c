@@ -58,9 +58,8 @@ static void box(float ox,float oy,float oz,float w,float h,float d,int r,int g,i
   }
 }
 static void update(u32 down,u32 held){
-  circlePosition pad, cs;
-  hidCircleRead(&pad); hidCstickRead(&cs);
-  if(abs(cs.dx)>20) yaw+=cs.dx*0.0003f;
+  circlePosition pad;
+  hidCircleRead(&pad);
   if(held&KEY_L) yaw-=0.04f;
   if(held&KEY_R) yaw+=0.04f;
   if(down&KEY_ZL) yaw=face;
@@ -118,9 +117,8 @@ static void draw(void){
 int main(void){
   gfxInitDefault(); C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
   C2D_Init(C2D_DEFAULT_MAX_OBJECTS); C2D_Prepare();
-  irrstInit();
   consoleInit(GFX_BOTTOM,NULL);
-  printf("\n ASHFALL movement test\n\n Circle Pad  move\n B           jump (twice)\n A           dash\n C-stick/L/R turn camera\n ZL          camera behind you\n START       quit\n");
+  printf("\n ASHFALL movement test\n\n Circle Pad  move\n B           jump (twice)\n A           dash\n L/R         turn camera\n ZL          camera behind you\n START       quit\n");
   C3D_RenderTarget *top=C2D_CreateScreenTarget(GFX_TOP,GFX_LEFT);
   while(aptMainLoop()){
     hidScanInput();
@@ -131,6 +129,6 @@ int main(void){
     C2D_TargetClear(top,RGB(22,16,28)); C2D_SceneBegin(top); draw();
     C3D_FrameEnd(0);
   }
-  irrstExit(); C2D_Fini(); C3D_Fini(); gfxExit();
+  C2D_Fini(); C3D_Fini(); gfxExit();
   return 0;
 }
