@@ -14,10 +14,70 @@ static int jumps, dash, cool;
 static float FOC=260.0f, scope, pitch;
 static int gun, fire;
 static struct { V p, v; int life; } shot[10];
+static float camy=2.8f, ground;
+typedef struct { float x0,x1,y0,y1,z0,z1; int r,g,b; } Box;
+static Box map[220]; static int nmap;
+static void block(float x,float z,float w,float d,float y0,float y1,int r,int g,int b){
+  if(nmap<220){ Box q={x-w/2,x+w/2,y0,y1,z-d/2,z+d/2,r,g,b}; map[nmap++]=q; }
+}
+static void build(void){
+  nmap=0;
+  /* broken outer wall with battlements */
+  for(int i=0;i<15;i++){
+    float t=-28+i*4, h=3.0f+((i*7)%4)*0.6f;
+    block(t,30,4,1.5f,0,h,92,82,104); block(t,-30,4,1.5f,0,h,92,82,104);
+    block(30,t,1.5f,4,0,h,82,74,96); block(-30,t,1.5f,4,0,h,82,74,96);
+    if(i&1){ block(t,30,1.6f,1.5f,h,h+0.8f,110,98,122); block(t,-30,1.6f,1.5f,h,h+0.8f,110,98,122); }
+  }
+  /* corner towers */
+  for(int i=0;i<4;i++){
+    float x=(i&1)?27:-27, z=(i&2)?27:-27;
+    block(x,z,4,4,0,7,105,92,118); block(x,z,4.8f,4.8f,7,7.6f,135,120,140); block(x,z,2,2,7.6f,9.5f,70,50,80);
+  }
+  /* two arches to run through */
+  for(int k=-1;k<=1;k+=2){
+    block(-2.8f,k*13,1.4f,1.4f,0,4,150,135,145); block(2.8f,k*13,1.4f,1.4f,0,4,150,135,145);
+    block(0,k*13,7.4f,1.6f,4,4.8f,170,152,160);
+  }
+  /* stepping platforms up to a high ledge (east) */
+  block(10,-6,3.5f,3.5f,0,1.2f,120,105,115); block(14,-2,3.5f,3.5f,0,2.4f,130,112,122);
+  block(16,3,4,4,0,3.6f,140,120,130); block(17,10,6,7,0,4.4f,150,128,138);
+  block(17,10,1,1,4.4f,5.6f,60,190,255);
+  /* shrine with glowing crystal (west) */
+  block(-16,0,9,9,0,0.4f,110,100,125); block(-16,0,6,6,0.4f,0.9f,128,116,140);
+  block(-16,0,1.6f,1.6f,0.9f,2.2f,90,80,100); block(-16,0,0.8f,0.8f,2.4f,3.6f,90,220,255);
+  for(int i=0;i<4;i++){
+    float x=-16+((i&1)?3.8f:-3.8f), z=(i&2)?3.8f:-3.8f;
+    block(x,z,0.7f,0.7f,0,3.2f,160,145,155); block(x,z,0.5f,0.5f,3.2f,3.7f,255,150,40);
+  }
+  /* ruined pillars, rubble and crates */
+  for(int i=0;i<6;i++){
+    float z=-20+i*8;
+    block(-7,z,1.2f,1.2f,0,1.5f+((i*5)%4),145,132,140);
+    if(i!=3) block(7,z+3,1.2f,1.2f,0,1.2f+((i*3)%5)*0.8f,145,132,140);
+  }
+  static const float c[8][2]={{8,18},{9.3f,18.4f},{-12,-18},{-10.6f,-17},{20,-18},{-20,17},{-18.6f,18},{3,22}};
+  for(int i=0;i<8;i++) block(c[i][0],c[i][1],1.2f,1.2f,0,1.1f,125,88,55);
+  block(8.6f,18.2f,1.1f,1.1f,1.1f,2.1f,145,102,62);
+}
+/* push the player out of walls and find the floor under them */
+static void collide(void){
+  ground=0;
+  for(int i=0;i<nmap;i++){
+    Box *q=&map[i];
+    float l=p.x-(q->x0-0.35f), r=(q->x1+0.35f)-p.x, n=p.z-(q->z0-0.35f), f=(q->z1+0.35f)-p.z;
+    if(l<=0||r<=0||n<=0||f<=0) continue;
+    if(p.y>=q->y1-0.4f){ if(q->y1>ground) ground=q->y1; }
+    else if(p.y+1.8f>q->y0){
+      float m=fminf(fminf(l,r),fminf(n,f));
+      if(m==l) p.x-=l; else if(m==r) p.x+=r; else if(m==n) p.z-=n; else p.z+=f;
+    }
+  }
+}
 
 static V view(V w){
   float dx=w.x-camx, dz=w.z-camz, s=sinf(yaw), c=cosf(yaw);
-  V r={dx*c-dz*s, w.y-(2.8f+(p.y+1.65f-2.8f)*scope), dx*s+dz*c+7.0f*(1-scope)};
+  V r={dx*c-dz*s, w.y-camy, dx*s+dz*c+7.0f*(1-scope)};
   return r;
 }
 static float sx(V v){ return 200+v.x/v.z*FOC; }
@@ -114,7 +174,7 @@ static void hunter(void){
   ntri=0; modeled=0;
   float target=fminf(sqrtf(vel.x*vel.x+vel.z*vel.z)/0.14f,1);
   run+=(target-run)*0.12f; float speed=run;
-  int air=p.y>0.01f;
+  int air=p.y>ground+0.05f;
   if(wasAir && !air) squash=0.18f;
   wasAir=air; squash*=0.82f;
   float swing=air?0:sinf(anim)*0.5f*speed;
@@ -253,14 +313,11 @@ static void hunter(void){
 static void update(u32 down,u32 held){
   circlePosition pad, cs;
   hidCircleRead(&pad); hidCstickRead(&cs);
-  float sens=(held&KEY_L)?0.00012f:0.0003f;
+  float sens=0.0003f;
   if(abs(cs.dx)>20) yaw+=cs.dx*sens;
-  if((held&KEY_L) && abs(cs.dy)>20) pitch+=cs.dy*sens;
   pitch=fminf(fmaxf(pitch,-0.4f),0.4f);
-  if(held&KEY_DLEFT) yaw-=(held&KEY_L)?0.012f:0.04f;
-  if(held&KEY_DRIGHT) yaw+=(held&KEY_L)?0.012f:0.04f;
-  if((held&KEY_L) && (held&KEY_DUP)) pitch=fminf(pitch+0.008f,0.4f);
-  if((held&KEY_L) && (held&KEY_DDOWN)) pitch=fmaxf(pitch-0.008f,-0.4f);
+  if(held&KEY_DLEFT) yaw-=0.04f;
+  if(held&KEY_DRIGHT) yaw+=0.04f;
   if(down&KEY_ZL) yaw=face;
 
   float ix=pad.dx/150.0f, iy=pad.dy/150.0f;
@@ -286,10 +343,12 @@ static void update(u32 down,u32 held){
   if((down&KEY_Y) && atk<6){ hitno=comboWin?(hitno+1)%3:0; atk=18; comboWin=36; } else if(atk) atk--;
   if(comboWin) comboWin--;
   anim+=sqrtf(vel.x*vel.x+vel.z*vel.z)*1.8f; idle+=0.05f;
-  if(p.y<=0){ p.y=0; vel.y=0; jumps=0; }
-  p.x=fminf(fmaxf(p.x,-14),14);
-  p.z=fminf(fmaxf(p.z,-14),14);
-  int aim=(held&KEY_L)!=0;
+  collide();
+  if(p.y<=ground && vel.y<=0){ p.y=ground; vel.y=0; jumps=0; }
+  camy+=(p.y+3.0f-camy)*0.1f;
+  p.x=fminf(fmaxf(p.x,-29),29);
+  p.z=fminf(fmaxf(p.z,-29),29);
+  int aim=0;
   scope+=((aim?1.0f:0.0f)-scope)*0.3f;
   if(!aim) pitch*=0.8f;
   FOC=260+340*scope;
@@ -297,7 +356,7 @@ static void update(u32 down,u32 held){
   camz+=(p.z-camz)*(0.15f+0.85f*scope);
   if(aim) face=yaw;
   if(gun) gun--; if(fire) fire--;
-  if((held&KEY_R) && !fire){
+  if((held&KEY_X) && !fire){
     fire=28; gun=40;
     float a=aim?yaw:face, dx=sinf(a), dz=cosf(a);
     for(int i=0;i<10;i++) if(!shot[i].life){
@@ -312,38 +371,96 @@ static void update(u32 down,u32 held){
   for(int i=0;i<10;i++) if(shot[i].life){
     shot[i].p.x+=shot[i].v.x; shot[i].p.y+=shot[i].v.y; shot[i].p.z+=shot[i].v.z;
     shot[i].life--; if(shot[i].p.y<0) shot[i].life=0;
+    for(int j=0;j<nmap;j++){ Box *q=&map[j]; V a=shot[i].p;
+      if(a.x>q->x0 && a.x<q->x1 && a.y>q->y0 && a.y<q->y1 && a.z>q->z0 && a.z<q->z1) shot[i].life=0; }
   }
 }
+/* world-space quad, clipped at the near plane, with distance fog */
+static void quad(V a,V b,V c,V d,int r,int g,int bl,int alpha){
+  V in[4]={view(a),view(b),view(c),view(d)}, out[6]; int n=0;
+  for(int i=0;i<4;i++){
+    V u=in[i], v=in[(i+1)%4];
+    if(u.z>=NEARZ) out[n++]=u;
+    if((u.z>=NEARZ)!=(v.z>=NEARZ)){
+      float t=(NEARZ-u.z)/(v.z-u.z);
+      out[n++]=mk(u.x+(v.x-u.x)*t, u.y+(v.y-u.y)*t, NEARZ);
+    }
+  }
+  if(n<3) return;
+  float z=(in[0].z+in[1].z+in[2].z+in[3].z)/4, f=fminf(fmaxf((z-10)/45,0),0.8f);
+  u32 col=C2D_Color32((int)(r+(60-r)*f),(int)(g+(35-g)*f),(int)(bl+(70-bl)*f),alpha);
+  for(int i=1;i+1<n;i++)
+    C2D_DrawTriangle(sx(out[0]),sy(out[0]),col,sx(out[i]),sy(out[i]),col,sx(out[i+1]),sy(out[i+1]),col,0);
+}
+static void drawBox(Box *q,float ex,float ez){
+  V v[8];
+  for(int i=0;i<8;i++) v[i]=mk((i&1)?q->x1:q->x0,(i&2)?q->y1:q->y0,(i&4)?q->z1:q->z0);
+  int r=q->r,g=q->g,b=q->b, al=255;
+  /* fade anything standing between the camera and the hunter */
+  V h=view(mk(p.x,p.y+1,p.z));
+  float L=1e9,R=-1e9,T=1e9,B=-1e9,near=1e9;
+  for(int i=0;i<8;i++){
+    V c=view(v[i]); if(c.z<near) near=c.z;
+    if(c.z<NEARZ) c.z=NEARZ;
+    L=fminf(L,sx(c)); R=fmaxf(R,sx(c)); T=fminf(T,sy(c)); B=fmaxf(B,sy(c));
+  }
+  if(near<h.z-0.5f && p.y<q->y1-0.1f && R>sx(h)-25 && L<sx(h)+25 && B>sy(h)-30 && T<sy(h)+30) al=90;
+  if(ex<q->x0) quad(v[0],v[2],v[6],v[4],r*7/10,g*7/10,b*7/10,al);
+  if(ex>q->x1) quad(v[1],v[3],v[7],v[5],r*7/10,g*7/10,b*7/10,al);
+  if(ez<q->z0) quad(v[0],v[1],v[3],v[2],r*9/10,g*9/10,b*9/10,al);
+  if(ez>q->z1) quad(v[4],v[5],v[7],v[6],r*9/10,g*9/10,b*9/10,al);
+  if(camy>q->y1) quad(v[2],v[3],v[7],v[6],fminf(r*5/4,255),fminf(g*5/4,255),fminf(b*5/4,255),al);
+}
+typedef struct { float d; int i; } Item;
+static int farfirst(const void *a,const void *b){
+  float d=((const Item*)b)->d-((const Item*)a)->d;
+  return (d>0)-(d<0);
+}
 static void draw(void){
-  C2D_DrawRectSolid(0,0,0,400,sy((V){0,0,1}),RGB(35,18,40));
-  for(int i=-15;i<=15;i+=3){
-    V a={i,0,-15}, b={i,0,15}, c={-15,0,i}, d={15,0,i};
-    line(a,b,RGB(90,70,100)); line(c,d,RGB(90,70,100));
+  float hz=90+pitch*FOC;
+  C2D_DrawRectSolid(0,0,0,400,hz,RGB(40,18,50));
+  C2D_DrawRectSolid(0,hz-22,0,400,22,RGB(75,32,68));
+  C2D_DrawRectSolid(0,hz,0,400,240-hz,RGB(48,36,58));
+  /* moon stays in one compass direction */
+  float m=atan2f(sinf(0.4f-yaw),cosf(0.4f-yaw));
+  if(fabsf(m)<1.0f) C2D_DrawCircleSolid(200+tanf(m)*FOC,34,0,22,RGB(225,90,90));
+  for(int i=-8;i<8;i++) for(int j=-8;j<8;j++){
+    float x=i*4, z=j*4;
+    V c=view(mk(x+2,0,z+2));
+    if(c.z<-3 || c.z>42 || fabsf(c.x)>c.z+5) continue;
+    int road=(i==-1||i==0||j==-1||j==0), k=((i+j)&1)*8;
+    quad(mk(x,0,z),mk(x+4,0,z),mk(x+4,0,z+4),mk(x,0,z+4),(road?98:64)+k,(road?82:52)+k,(road?92:76)+k,255);
   }
-  for(int x=-15;x<=15;x+=10) for(int z=-15;z<=15;z+=30){
-    V a={x,0,z}, b={x,5,z};
-    line(a,b,RGB(200,120,80));
+  /* shadow sits on whatever is below */
+  quad(mk(p.x-0.4f,ground+0.02f,p.z),mk(p.x,ground+0.02f,p.z-0.4f),mk(p.x+0.4f,ground+0.02f,p.z),mk(p.x,ground+0.02f,p.z+0.4f),20,12,24,255);
+  /* camera position in the world */
+  float ex=camx-sinf(yaw)*7, ez=camz-cosf(yaw)*7;
+  static Item it[220]; int n=0, front[220], nf=0;
+  for(int i=0;i<nmap;i++){
+    Box *q=&map[i];
+    V c=view(mk((q->x0+q->x1)/2,(q->y0+q->y1)/2,(q->z0+q->z1)/2));
+    if(c.z<-4 || c.z>55 || fabsf(c.x)>c.z+7) continue;
+    it[n].d=c.x*c.x+c.z*c.z; it[n].i=i; n++;
   }
-  /* shadow */
-  V l={p.x-0.5f,0,p.z}, r={p.x+0.5f,0,p.z}, f={p.x,0,p.z-0.5f}, k={p.x,0,p.z+0.5f};
-  line(l,r,RGB(0,0,0)); line(f,k,RGB(0,0,0));
-
+  qsort(it,n,sizeof(Item),farfirst);
+  /* boxes behind the hunter first, then the hunter, then the rest */
+  for(int k=0;k<n;k++){
+    Box *q=&map[it[k].i];
+    int over;
+    if(p.y>=q->y1-0.1f) over=0;
+    else if(p.x<q->x0) over=ex<q->x0;
+    else if(p.x>q->x1) over=ex>q->x1;
+    else if(p.z<q->z0) over=ez<q->z0;
+    else if(p.z>q->z1) over=ez>q->z1;
+    else over=1;
+    if(over) front[nf++]=it[k].i; else drawBox(q,ex,ez);
+  }
   if(scope<0.5f) hunter();
+  for(int k=0;k<nf;k++) drawBox(&map[front[k]],ex,ez);
   for(int i=0;i<10;i++) if(shot[i].life){
     float len=fminf(29-shot[i].life,3);
     V a=shot[i].p, b={a.x-shot[i].v.x*len, a.y-shot[i].v.y*len, a.z-shot[i].v.z*len};
     lw=5; line(a,b,RGB(40,140,255)); lw=2; line(a,b,RGB(230,250,255)); lw=1;
-  }
-  if(scope>0.5f){
-    u32 k=RGB(0,0,0), c=RGB(90,220,255);
-    C2D_DrawRectSolid(0,0,0,80,240,k); C2D_DrawRectSolid(320,0,0,80,240,k);
-    for(int i=0;i<32;i++){
-      float a=i*0.19635f, b=(i+1)*0.19635f;
-      C2D_DrawLine(200+cosf(a)*112,120+sinf(a)*112,k,200+cosf(b)*112,120+sinf(b)*112,k,8,0);
-    }
-    C2D_DrawLine(170,120,c,192,120,c,1,0); C2D_DrawLine(208,120,c,230,120,c,1,0);
-    C2D_DrawLine(200,90,c,200,112,c,1,0); C2D_DrawLine(200,128,c,200,150,c,1,0);
-    C2D_DrawRectSolid(199,119,0,2,2,c);
   }
 }
 int main(void){
@@ -351,8 +468,11 @@ int main(void){
   C2D_Init(8192); C2D_Prepare();
   osSetSpeedupEnable(true);
   irrstInit();
+  build();
+  p.z=-4;
+  camz=p.z;
   consoleInit(GFX_BOTTOM,NULL);
-  printf("\n ASHFALL movement test\n\n Circle Pad  move\n B           jump (twice)\n A           dash\n C-stick     turn camera / aim\n R           shoot\n L (hold)    scope\n ZL          camera behind you\n Y           slash\n START       quit\n");
+  printf("\n ASHFALL - the ruined courtyard\n\n Circle Pad  move\n B           jump (twice)\n A           dash\n C-stick     turn camera\n X           shoot\n ZL          camera behind you\n Y           slash\n START       quit\n");
   C3D_RenderTarget *top=C2D_CreateScreenTarget(GFX_TOP,GFX_LEFT);
   while(aptMainLoop()){
     hidScanInput();
